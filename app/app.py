@@ -20,6 +20,7 @@ from updater import RELEASES, VERSION, Updater, can_install, install_after_exit
 
 NAME = "PhonePad"
 DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local/share") / NAME
+APPLE_DEVICES = "ms-windows-store://pdp/?ProductId=9NP83LWLPZ9K"
 DEFAULT_ASPECT = 1320 / 2868
 SIZES = {"Small": 640, "Medium": 780, "Large": 920}
 
@@ -648,6 +649,9 @@ class Phone(QWidget):
         install_after_exit(self.updater.setup)
         self.close()
 
+    def get_apple_devices(self) -> None:
+        QDesktopServices.openUrl(QUrl(APPLE_DEVICES))
+
     def use_kind(self, kind: str) -> None:
         self.settings.setValue("kind", kind)
         self.turn = self.reported = 0
@@ -702,6 +706,18 @@ class Phone(QWidget):
             self.card.show_card(
                 "Which phone do you have?", "You can switch later from the menu.",
                 ("iPhone", lambda: self.use_kind("iphone")), ("Android", lambda: self.use_kind("android")), equal=True)
+        elif phase == "apple":
+            wifi = ("Use Wi-Fi instead", lambda: self.use_mode("wifi"))
+            if text == "installed":
+                self.card.show_card(
+                    "Open Apple Devices", "A cable needs Apple's app running on this PC. Open it and leave it open. "
+                    "PhonePad then connects by itself.",
+                    ("Find it in the Store", self.get_apple_devices), wifi)
+            else:
+                self.card.show_card(
+                    "Get Apple Devices", "A cable needs Apple's free app from the Microsoft Store. Install it, open it "
+                    "and tap Trust on your iPhone. PhonePad then connects by itself.\n\nWi-Fi works without it.",
+                    ("Get it from the Store", self.get_apple_devices), wifi)
         elif phase == "unpaired":
             self.card.show_card(
                 f"Connect your {self.phone_name} over Wi-Fi",

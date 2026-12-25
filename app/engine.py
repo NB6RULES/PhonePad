@@ -10,10 +10,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import platform
 import secrets
+import socket
+import sys
 import threading
 import uuid
+from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
@@ -77,6 +81,22 @@ def explain(error: BaseException) -> str:
     if isinstance(error, (asyncio.TimeoutError, TimeoutError, OSError, EOFError)):
         return "Lost touch with the phone. Trying again."
     return text or name
+
+
+def apple_driver_answers() -> bool:
+    """Whether Apple's USB service is running. It comes with Apple Devices or iTunes."""
+    if sys.platform != "win32":
+        return True
+    try:
+        with socket.create_connection(("127.0.0.1", 27015), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
+def apple_devices_installed() -> bool:
+    packages = Path(os.environ.get("LOCALAPPDATA", "")) / "Packages"
+    return any(any(packages.glob(f"AppleInc.{name}_*")) for name in ("AppleDevices", "iTunes"))
 
 
 def allow_ipv4_only() -> None:
@@ -224,7 +244,7 @@ class InputQueue:
 
 
 class Engine(QObject):
-    # phase: loading, unpaired, pairing, connecting, live, error
+    # phase: loading, choose, apple, unpaired, pairing, connecting, live, error
     state = Signal(str, str)
     code = Signal(str)  # digits to type on the iPhone, or the text of a QR code for Android
     picture = Signal()
@@ -425,6 +445,10 @@ class Engine(QObject):
     async def _session(self) -> None:
         from pymobiledevice3.services.mobile_image_mounter import auto_mount
 
+        if self.mode == "usb" and not await asyncio.to_thread(apple_driver_answers):
+            self.state.emit("apple", "installed" if apple_devices_installed() else "missing")
+            while not await asyncio.to_thread(apple_driver_answers):
+                await asyncio.sleep(2)
         where = "over Wi-Fi" if self.mode == "wifi" else "over USB"
         self.state.emit("connecting", f"Looking for your iPhone {where}")
         for attempt in range(2):

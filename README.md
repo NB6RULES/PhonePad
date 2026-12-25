@@ -27,7 +27,8 @@ Put the PC and phone on the same Wi-Fi. If the firewall asks, allow private netw
 1. In PhonePad, choose **iPhone**, then **Pair over Wi-Fi**.
 2. On the iPhone, open Settings > Developer > Paired Macs, tap your PC and type in the code.
 
-The first connection takes longer, because it downloads Apple's developer image.
+The first connection takes longer, because it downloads Apple's developer image. A cable also works, but needs Apple's
+free Apple Devices app; PhonePad offers it if it's missing.
 
 **Android**
 

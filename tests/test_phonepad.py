@@ -113,3 +113,18 @@ def test_steps_reach_phone_and_always_lift():
     assert sent[3][0] is False and sent[-1]=="reset" and "home" not in sent and told[-1].startswith("Stopped at step 1")
     sent[:]=[]; asyncio.run(e._run_steps(S(),P("tap 25 50; type a; home"),90))
     assert sent[0]==(True,32768,49151) and sent[1][0] is False and sent[2]==[4] and sent[3]=="home" and told[-1]=="Done"
+
+def test_cable_without_apple_devices(win, monkeypatch, tmp_path):
+    opened=[]; monkeypatch.setattr(app.QDesktopServices,"openUrl",lambda u: opened.append(u.toString()))
+    win.on_state("apple","missing"); assert "Get Apple Devices"==win.card.title; win.card.main.click(); assert "9NP83LWLPZ9K" in opened[0]
+    win.on_state("apple","installed"); assert win.card.title=="Open Apple Devices"
+    monkeypatch.setenv("LOCALAPPDATA",str(tmp_path)); assert not engine.apple_devices_installed()
+    (tmp_path/"Packages/AppleInc.AppleDevices_abc").mkdir(parents=True); assert engine.apple_devices_installed()
+    # It asks, waits, and goes on by itself once the service answers. Wi-Fi never asks.
+    for mode,want in (("usb",["apple","connecting"]),("wifi",["connecting"])):
+        e=engine.Engine(mode,kind="iphone"); seen=[]; e.state.connect(lambda a,b: seen.append(a)); answers=iter([False,True])
+        monkeypatch.setattr(engine,"apple_driver_answers",lambda: next(answers))
+        def stop(self): raise RuntimeError("stop")
+        monkeypatch.setattr(engine.Engine,"_tunnel",stop)
+        with pytest.raises(RuntimeError): asyncio.run(e._session())
+        assert seen==want
