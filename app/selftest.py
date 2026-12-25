@@ -93,9 +93,9 @@ def _android() -> None:
 
 
 def run(path: str) -> int:
-    from engine import allow_ipv4_only
+    import network
 
-    allow_ipv4_only()
+    network.prepare()
     lines, bad = [], 0
     for check in (_video, _phone_parts, _pairing, _discovery, _android):
         try:

@@ -48,6 +48,15 @@ jobs:
           if (-not $test.WaitForExit(120000)) { throw "The self-test hung" }
           Get-Content selftest.txt
           if ($test.ExitCode) { throw "The self-test failed" }
+      - name: Let the firewall button do its work
+        run: |
+          $exe = "$env:LOCALAPPDATA\Programs\PhonePad\PhonePad.exe"
+          New-NetFirewallRule -DisplayName "Blocked by mistake" -Direction Inbound -Action Block -Program $exe | Out-Null
+          $run = Start-Process $exe -ArgumentList "--allow-firewall" -Wait -PassThru
+          if ($run.ExitCode) { throw "Firewall: $($run.ExitCode)" }
+          $rules = @(Get-NetFirewallApplicationFilter -Program $exe | Get-NetFirewallRule)
+          $rules | Format-Table DisplayName, Action, Enabled, Direction
+          if ($rules.Count -lt 1 -or @($rules | Where-Object Action -ne "Allow").Count) { throw "Wrong rules" }
       - name: Update it while it runs, as the Update button does
         run: |
           $exe = "$env:LOCALAPPDATA\Programs\PhonePad\PhonePad.exe"

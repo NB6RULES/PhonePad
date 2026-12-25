@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QLineEdit, QMen
 
 from commands import HELP, CommandError, parse
 from engine import Engine
+from network import allow_in_firewall, ask_for_firewall
 from updater import RELEASES, VERSION, Updater, can_install, install_after_exit
 
 NAME = "PhonePad"
@@ -394,6 +395,8 @@ class Phone(QWidget):
         self._build_bar()
         engine.told.connect(self.tell)
         self.updater = Updater(DATA)
+        self.not_found = QTimer(self, singleShot=True, interval=12_000)
+        self.not_found.timeout.connect(self.offer_firewall)
         self.updating = False
         self.banner = Banner(self)
         self.banner.go.clicked.connect(self.update_now)
@@ -608,6 +611,7 @@ class Phone(QWidget):
             menu.addAction(action)
         menu.addAction("Pair a phone over Wi-Fi", self.engine.pair)
         menu.addAction("Reconnect", self.engine.retry)
+        menu.addAction("Allow in Windows Firewall", self.allow_firewall)
         menu.addSeparator()
         for text, size in SIZES.items():
             action = QAction(text, menu, checkable=True, checked=self.long_side == size)
@@ -694,6 +698,7 @@ class Phone(QWidget):
         self.screen_view.update()
 
     def on_state(self, phase: str, text: str) -> None:
+        self.not_found.stop()
         was_live, self.live = self.live, phase == "live"
         for button in (*self.side.values(), *(self.tools[n] for n in (
             "back", "home", "apps", "lock", "volume-down", "volume-up", "mute"))):
@@ -728,6 +733,7 @@ class Phone(QWidget):
         elif phase == "pairing":
             self.pc_name = text
             self._pairing_card("")
+            self.not_found.start()
         elif phase == "error":
             self.card.show_card(
                 "Not connected", text, ("Try now", self.engine.retry),
@@ -763,11 +769,29 @@ class Phone(QWidget):
                 f"2. Tap {self.pc_name} under Other Devices, then Pair.\n\n"
                 "3. The code will appear here.\n\n"
                 "No Developer menu? Turn it on in Privacy & Security > Developer Mode.",
-                other=("Cancel", self.engine.retry),
+                other=cancel,
             )
+
+    def offer_firewall(self) -> None:
+        """Nothing has answered for a while, and a blocked PC is the usual reason."""
+        if self.engine.kind == "android":
+            return  # the QR code has to stay on screen; the menu has the same button
+        self.card.show_card(
+            f"Can't see {self.pc_name}?",
+            "Windows Firewall may be blocking it. Press the button and choose Yes.\n\n"
+            "Then leave Paired Macs on your iPhone and open it again. Other Devices appears once your iPhone finds "
+            "this PC.\n\nTurn off any VPN on both.",
+            ("Allow in Windows Firewall", self.allow_firewall), ("Cancel", self.engine.retry))
+
+    def allow_firewall(self) -> None:
+        if ask_for_firewall():
+            self.tell("Allowed in Windows Firewall")
+        else:
+            self.tell("The firewall wasn't changed")
 
     def on_code(self, code: str) -> None:
         if code:
+            self.not_found.stop()
             self._pairing_card(code)
 
 
@@ -786,6 +810,8 @@ def main() -> int:
         import selftest
 
         return selftest.run(sys.argv[2])
+    if sys.argv[1:] == ["--allow-firewall"]:
+        return allow_in_firewall()
     set_up_logging()
     if sys.platform == "win32":
         import ctypes

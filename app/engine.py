@@ -22,6 +22,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Signal
 
 import android
+import network
 from commands import CommandError, find_app
 from picture import to_bgra
 
@@ -97,25 +98,6 @@ def apple_driver_answers() -> bool:
 def apple_devices_installed() -> bool:
     packages = Path(os.environ.get("LOCALAPPDATA", "")) / "Packages"
     return any(any(packages.glob(f"AppleInc.{name}_*")) for name in ("AppleDevices", "iTunes"))
-
-
-def allow_ipv4_only() -> None:
-    """Let discovery work on PCs where IPv6 is turned off; the library insists on both."""
-    from pymobiledevice3 import bonjour
-
-    async def open_sockets():
-        queue: asyncio.Queue = asyncio.Queue()
-        opened, error = [], None
-        for bind in (bonjour._bind_ipv4, bonjour._bind_ipv6_all_ifaces):
-            try:
-                opened.append(await bind(queue))
-            except OSError as caught:
-                error = caught
-        if not opened:
-            raise error
-        return opened, queue
-
-    bonjour._open_mdns_sockets = open_sockets
 
 
 class _Viewer:
@@ -343,7 +325,7 @@ class Engine(QObject):
         self._wake = asyncio.Event()
         self._input = InputQueue()
         self.state.emit("loading", "Starting")
-        allow_ipv4_only()
+        await asyncio.to_thread(network.prepare)
         try:
             await self._loop_until_quit()
         finally:

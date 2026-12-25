@@ -38,6 +38,9 @@ free Apple Devices app; PhonePad offers it if it's missing.
 
 Menu names vary a little between phones.
 
+If the phone can't find the PC, right-click PhonePad and choose **Allow in Windows Firewall**, and turn off any VPN.
+It lets in devices on your own network only.
+
 ## Use
 
 - Click to tap, drag to swipe, scroll to scroll and type to type. On an iPhone, Ctrl acts as Command.
