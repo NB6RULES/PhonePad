@@ -14,6 +14,18 @@ VIRTUAL = re.compile(
     r"vethernet|hyper-v|wsl|vmware|virtualbox|docker|\btap\b|tap-|wintun|wireguard|openvpn|proton|nordlynx|tailscale|"
     r"zerotier|hamachi|\bvpn\b|npcap|loopback|bluetooth", re.I)
 RULE = "PhonePad"
+VPN = re.compile(r"\btap\b|tap-|wintun|wireguard|openvpn|proton|nordlynx|tailscale|\bvpn\b", re.I)
+
+
+def vpn_is_on(adapters=None) -> bool:
+    """Whether a VPN has an address right now. Many of them hide the local network."""
+    if adapters is None:
+        import ifaddr
+
+        adapters = ifaddr.get_adapters()
+    return any(
+        isinstance(ip.ip, str) and not ip.ip.startswith("169.254.") and VPN.search(f"{adapter.nice_name} {ip.nice_name}")
+        for adapter in adapters for ip in adapter.ips)
 
 
 def reachable(adapters) -> list[tuple[int, str]]:
@@ -48,6 +60,26 @@ def prepare() -> None:
             raise error
         return opened, queue
 
+    ask_once = bonjour._send_query_all
+
+    async def ask_often(transports, packet, *args, **kwargs):
+        """Wi-Fi drops these questions easily, above all to a phone saving power, so ask more than once."""
+        async def again() -> None:
+            for pause in (0.4, 0.8, 1, 1, 1):
+                await asyncio.sleep(pause)
+                if any(transport.is_closing() for transport, _ in transports):
+                    return
+                with contextlib.suppress(OSError):
+                    await ask_once(transports, packet, *args, **kwargs)
+
+        sent = await ask_once(transports, packet, *args, **kwargs)
+        task = asyncio.create_task(again())
+        asking.add(task)
+        task.add_done_callback(asking.discard)
+        return sent
+
+    asking: set[asyncio.Task] = set()
+
     class Announcer(bonjour.MDNSResponder):
         """Announces itself every two seconds, so a phone that starts looking later still sees it."""
 
@@ -73,6 +105,9 @@ def prepare() -> None:
                     await self._again
             await super().__aexit__(*exc)
 
+    if not getattr(bonjour, "_phonepad", False):
+        bonjour._send_query_all = ask_often
+        bonjour._phonepad = True
     bonjour._open_mdns_sockets = open_sockets
     tunnel_service.MDNSResponder = Announcer
 

@@ -10,13 +10,14 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QPoint, QPointF, QRectF, QSettings, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QImage, QPainter, QDesktopServices, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QImage, QPainter, QDesktopServices, QPainterPath, QPen, QPixmap, QTransform
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QToolButton, QWidget
 
 from commands import HELP, CommandError, parse
 from engine import Engine
 from network import allow_in_firewall, ask_for_firewall
+from remote import Remote
 from updater import RELEASES, VERSION, Updater, can_install, install_after_exit
 
 NAME = "PhonePad"
@@ -394,6 +395,8 @@ class Phone(QWidget):
         self._build_strip()
         self._build_bar()
         engine.told.connect(self.tell)
+        self.remote = Remote(DATA / "remote", self.run_line, self.shown)
+        engine.ran.connect(self.remote.finished)
         self.updater = Updater(DATA)
         self.not_found = QTimer(self, singleShot=True, interval=12_000)
         self.not_found.timeout.connect(self.offer_firewall)
@@ -409,6 +412,8 @@ class Phone(QWidget):
         engine.state.connect(self.on_state)
         engine.code.connect(self.on_code)
         engine.picture.connect(self.on_picture)
+        engine.moved.connect(lambda mode: settings.setValue("mode", mode))
+        engine.found_at.connect(lambda where: settings.setValue("address", where))
         engine.paired.connect(
             lambda who: settings.setValue("android" if engine.kind == "android" else "udid", who))
         self.fit()
@@ -486,15 +491,36 @@ class Phone(QWidget):
         if not self.live:
             self.tell("Connect a phone first")
             return
-        try:
-            steps = parse(self.command.text(), lambda ch: usages_for_key(0, ch, Qt.NoModifier))
-        except CommandError as error:
-            self.command.clear()
-            self.tell(f"Nothing ran: {error}")
-            return
+        line = self.command.text()
         self.command.clear()
-        if steps:
-            self.engine.run(steps, self.rotation)
+        problem = self.run_line(line, from_file=False) if line.strip(" ;") else ""
+        if problem:
+            self.tell(problem)
+
+    def run_line(self, line: str, from_file: bool = True) -> str:
+        """Start a command line. Says why when it can't."""
+        if not self.live:
+            return f"Nothing ran: {self.card.title}. {self.card.body}".replace("\n", " ")
+        try:
+            steps = parse(line, lambda ch: usages_for_key(0, ch, Qt.NoModifier))
+        except CommandError as error:
+            return f"Nothing ran: {error}"
+        if not steps:
+            return "Nothing ran: the line is empty"
+        self.engine.run(steps, self.rotation, from_file)
+        return ""
+
+    def shown(self) -> QImage | None:
+        """The phone's screen as the window shows it, or nothing when there is no picture."""
+        image = self.screen_view.image
+        if image is None or not self.live:
+            return None
+        return image.transformed(QTransform().rotate(self.rotation)) if self.rotation else image
+
+    def use_remote(self, on: bool) -> None:
+        self.settings.setValue("remote", "true" if on else "false")
+        self.remote.turn(on)
+        self.tell("Claude can send commands" if on else "Commands from Claude are off")
 
     @property
     def bar_height(self) -> int:
@@ -584,6 +610,7 @@ class Phone(QWidget):
 
     def closeEvent(self, event) -> None:
         self.settings.setValue("position", self.pos())
+        self.remote.turn(False)
         self.hide()
         self.engine.stop()
         event.accept()
@@ -625,6 +652,9 @@ class Phone(QWidget):
         bar = QAction("Command bar", menu, checkable=True, checked=bool(self.bar_height))
         bar.triggered.connect(self.show_bar)
         menu.addAction(bar)
+        claude = QAction("Let Claude send commands", menu, checkable=True, checked=self.remote.on)
+        claude.triggered.connect(self.use_remote)
+        menu.addAction(claude)
         menu.addSeparator()
         menu.addAction(f"Check for updates ({VERSION})", lambda: self.updater.check(True))
         menu.addAction(f"Close {NAME}", self.close)
@@ -705,6 +735,8 @@ class Phone(QWidget):
     def on_state(self, phase: str, text: str) -> None:
         self.not_found.stop()
         was_live, self.live = self.live, phase == "live"
+        if was_live and not self.live:
+            self.remote.finished("Stopped: the phone disconnected")
         for button in (*self.side.values(), *(self.tools[n] for n in (
             "back", "home", "apps", "lock", "volume-down", "volume-up", "mute"))):
             button.setEnabled(self.live)
@@ -728,6 +760,20 @@ class Phone(QWidget):
                     "Get Apple Devices", "A cable needs Apple's free app from the Microsoft Store. Install it, open it "
                     "and tap Trust on your iPhone. PhonePad then connects by itself.\n\nWi-Fi works without it.",
                     ("Get it from the Store", self.get_apple_devices), wifi)
+        elif phase == "developer":
+            self.card.show_card(
+                "Turn on Developer Mode",
+                "On your iPhone, open Settings > Privacy & Security, scroll down to Developer Mode and turn it on.\n\n"
+                "It restarts. Unlock it and tap Turn On. Keep the cable in; PhonePad goes on by itself.\n\n"
+                "This also lowers some of your iPhone's protection, so only use apps and PCs you trust.",
+                other=("Cancel", lambda: self.use_mode("wifi")))
+        elif phase == "unpaired" and self.engine.kind != "android":
+            self.card.show_card(
+                "Connect your iPhone",
+                "Plug it into this PC once. That sets up Wi-Fi, and you won't need the cable again.\n\n"
+                "Your phone and PC need to be on the same Wi-Fi.",
+                ("Set up with a cable", self.engine.set_up_by_cable),
+                ("Pair without a cable", self.engine.pair))
         elif phase == "unpaired":
             self.card.show_card(
                 f"Connect your {self.phone_name} over Wi-Fi",
@@ -746,7 +792,9 @@ class Phone(QWidget):
                 else ("Use Wi-Fi instead", lambda: self.use_mode("wifi")),
             )
         else:
-            self.card.show_card(text or "Connecting", "Keep your phone unlocked.")
+            trust = self.engine.mode == "usb" and self.engine.kind != "android"
+            self.card.show_card(
+                text or "Connecting", "Keep your phone unlocked." + (" Tap Trust if it asks." if trust else ""))
         self.screen_view.update()
 
     @property
@@ -770,7 +818,7 @@ class Phone(QWidget):
         else:
             self.card.show_card(
                 "On your iPhone",
-                "1. Open Settings > Privacy & Security > Developer Mode. Turn it on if it's off.\n\n"
+                "1. Open Settings > Privacy & Security > Developer Mode and turn it on. Not there? Cancel and use a cable.\n\n"
                 f"2. Tap {self.pc_name} under Other Devices, then Pair.\n\n"
                 "3. Enter your iPhone passcode if it asks. The code to type next will appear here.",
                 other=cancel,
@@ -784,7 +832,7 @@ class Phone(QWidget):
             f"Can't see {self.pc_name}?",
             "Windows Firewall may be blocking it. Press the button and choose Yes.\n\n"
             "Then leave the Developer Mode page on your iPhone and open it again. Turn off any VPN on both.\n\n"
-            "Still nothing? Connect with a cable once from the menu. That sets up Wi-Fi too.",
+            "Still nothing? Press Cancel and set it up with a cable.",
             ("Allow in Windows Firewall", self.allow_firewall), ("Cancel", self.engine.retry))
 
     def allow_firewall(self) -> None:
@@ -836,7 +884,8 @@ def main() -> int:
     else:
         udid = settings.value("udid", "")
         kind = settings.value("kind", "iphone" if udid else "")
-        engine = Engine(settings.value("mode", "wifi"), udid, kind, settings.value("android", ""))
+        engine = Engine(settings.value("mode", "wifi"), udid, kind, settings.value("android", ""),
+                        settings.value("address", ""))
     window = Phone(engine, settings)
     position = settings.value("position")
     if isinstance(position, QPoint) and any(
@@ -845,6 +894,8 @@ def main() -> int:
         window.move(position)
     window.show()
     engine.start()
+    if settings.value("remote", "false") == "true" and "--demo" not in sys.argv:
+        window.remote.turn(True)
     if "--updated" in sys.argv:
         window.tell(f"Updated to {VERSION}")
     if "--demo" not in sys.argv:

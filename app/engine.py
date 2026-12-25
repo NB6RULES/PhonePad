@@ -62,7 +62,7 @@ def to_hid(value: float) -> int:
     return max(0, min(65535, round(value * 65535)))
 
 
-def explain(error: BaseException) -> str:
+def explain(error: BaseException, cable: bool = False, vpn: bool = False) -> str:
     """A sentence the user can act on."""
     name = type(error).__name__
     text = str(error).strip()
@@ -71,14 +71,20 @@ def explain(error: BaseException) -> str:
     low = f"{name} {text}".lower()
     if "developermode" in low or "developer mode" in low:
         return "Turn on Developer Mode: Settings > Privacy & Security > Developer Mode."
+    if "pairingdialog" in low or "userdeniedpairing" in low:
+        return "Unlock your iPhone and tap Trust. If it doesn't ask, unplug the cable and plug it in again."
     if "passwordprotected" in low or "locked" in low:
         return "Unlock your iPhone. Trying again."
     if "usbmux" in low:
         return "Windows can't reach Apple's USB driver. Open Apple Devices, or use Wi-Fi."
     if "nodevice" in low or "devicenotfound" in low or "no device" in low:
-        return "iPhone not found. Unlock it and check it's on the same Wi-Fi as this PC."
+        if cable:
+            return "iPhone not found. Plug it in, unlock it and tap Trust if it asks."
+        where = "iPhone not found. Wake and unlock it, and check it's on the same Wi-Fi as this PC."
+        return where + ("\n\nA VPN seems to be on. Turn it off, or allow local network access in it." if vpn else "")
     if "camera" in low or "microphone" in low or "media" in low and "use" in low:
-        return "The iPhone is using its camera or microphone. Close that app. Trying again."
+        return ("Are you on a call? iOS blocks the picture while an app uses the microphone or camera. "
+                "It connects by itself when you hang up or close that app.")
     if isinstance(error, (asyncio.TimeoutError, TimeoutError, OSError, EOFError)):
         return "Lost touch with the phone. Trying again."
     return text or name
@@ -226,25 +232,32 @@ class InputQueue:
 
 
 class Engine(QObject):
-    # phase: loading, choose, apple, unpaired, pairing, connecting, live, error
+    # phase: loading, choose, apple, developer, unpaired, pairing, connecting, live, error
     state = Signal(str, str)
     code = Signal(str)  # digits to type on the iPhone, or the text of a QR code for Android
     picture = Signal()
     paired = Signal(str)
-    told = Signal(str)  # how a command line went
+    told = Signal(str)  # news for the command bar
+    ran = Signal(str)  # how a command line from the file went
+    moved = Signal(str)  # Wi-Fi is ready, so use it from now on
+    found_at = Signal(str)  # where the iPhone was on the network
 
-    def __init__(self, mode: str = "wifi", udid: str = "", kind: str = "", guid: str = "") -> None:
+    def __init__(self, mode: str = "wifi", udid: str = "", kind: str = "", guid: str = "",
+                 address: str = "") -> None:
         super().__init__()
         self.mode = mode
         self.kind = kind  # iphone, android, or empty until the user chooses
         self.udid = udid  # the paired iPhone
         self.guid = guid  # the paired Android phone
+        self.address = address  # where the iPhone was last time, as "host port"
+        self.first_time = False  # the cable is only here to set up Wi-Fi
         self.latest = None  # (bytes, width, height, crop, rotation)
         self._picture_pending = False
         self._height = 1200
         self._stream = None
         self._want_pair = False
         self._used_adb = False
+        self._was_live = False
         self._quit = False
         self._loop: asyncio.AbstractEventLoop | None = None
         self._wake: asyncio.Event | None = None
@@ -263,8 +276,14 @@ class Engine(QObject):
 
     def set_mode(self, mode: str) -> None:
         self.mode = mode
+        self.first_time = False
         self._want_pair = False
         self._poke()
+
+    def set_up_by_cable(self) -> None:
+        """Use the cable now and Wi-Fi from then on."""
+        self.set_mode("usb")
+        self.first_time = True
 
     def set_kind(self, kind: str) -> None:
         self.kind = kind
@@ -299,8 +318,8 @@ class Engine(QObject):
     def button(self, name: str) -> None:
         self._send(("button", name))
 
-    def run(self, steps: list[tuple], rotation: int) -> None:
-        self._send(("steps", steps, rotation))
+    def run(self, steps: list[tuple], rotation: int, from_file: bool = False) -> None:
+        self._send(("steps", steps, rotation, from_file))
 
     def _send(self, item: tuple) -> None:
         if self._stream is not None and self._loop is not None and self._input is not None:
@@ -353,6 +372,7 @@ class Engine(QObject):
 
     async def _until_poked(self, work) -> None:
         """Run ``work`` until it ends, fails, or the window asks for something else."""
+        self._was_live = False
         task = asyncio.create_task(work)
         poke = asyncio.create_task(self._wake.wait())
         try:
@@ -366,7 +386,11 @@ class Engine(QObject):
             if error is not None:
                 log.warning("connection ended", exc_info=error)
                 self._want_pair = False
-                self.state.emit("error", explain(error))
+                if self.first_time and self.mode == "usb" and self._was_live and self.udid in self._paired():
+                    self.mode, self.first_time = "wifi", False  # the cable has done its job
+                    return
+                cable = self.mode == "usb"
+                self.state.emit("error", explain(error, cable, not cable and await asyncio.to_thread(network.vpn_is_on)))
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(asyncio.shield(poke), RETRY_SECONDS)
         finally:
@@ -422,7 +446,54 @@ class Engine(QObject):
             return UserspaceRsdTunnel(serial=None, autopair=True, remotepairing_fallback=False)
         known = self._paired()
         udid = self.udid if self.udid in known else known[-1]
-        return UserspaceRsdTunnel(serial=udid, autopair=False, remotepairing=True)
+        return UserspaceRsdTunnel(provider_factory=lambda: self._reach(udid))
+
+    async def _reach(self, udid: str):
+        """The iPhone over Wi-Fi: at its last address if it still answers there, otherwise by asking around."""
+        from pymobiledevice3.remote.userspace_tunnel import _create_remotepairing_tunnel_provider as reach
+
+        provider = None
+        host, _, port = self.address.rpartition(" ")
+        if host and port.isdigit():
+            try:
+                async with asyncio.timeout(3):
+                    provider = await reach(udid, (host, int(port)))
+            except Exception as error:  # moved, asleep, or another device has that address now
+                log.info("not at its last address: %s", type(error).__name__)
+        if provider is None:
+            provider = await reach(udid)
+        now = f"{provider.service.hostname} {provider.service.port}"
+        if now != self.address:
+            self.address = now
+            self.found_at.emit(now)
+        return provider
+
+    async def _developer_mode(self) -> None:
+        """iOS hides the Developer Mode switch until a computer asks for it. Ask, then wait for the user."""
+        from pymobiledevice3.lockdown import create_using_usbmux
+        from pymobiledevice3.services.amfi import AmfiService
+
+        asked = ""  # the phone restarts along the way, and gets asked once only
+        while True:
+            try:
+                async with asyncio.timeout(60):
+                    lockdown = await create_using_usbmux(autopair=True)
+                    try:
+                        if await lockdown.get_developer_mode_status():
+                            return
+                        if asked != lockdown.udid:
+                            await AmfiService(lockdown).reveal_developer_mode_option_in_ui()
+                            asked = lockdown.udid
+                            self.state.emit("developer", "")
+                    finally:
+                        await lockdown.close()
+            except TimeoutError:
+                if not asked:
+                    raise RuntimeError("Unlock your iPhone and tap Trust. Trying again.") from None
+            except Exception:
+                if not asked:
+                    raise
+            await asyncio.sleep(3)
 
     async def _set_up_wifi_by_cable(self) -> None:
         """A phone that trusts this PC over the cable will also pair it for Wi-Fi, without asking."""
@@ -444,7 +515,7 @@ class Engine(QObject):
                     if lockdown.udid in self._paired() and self.udid != lockdown.udid:
                         self.udid = lockdown.udid
                         self.paired.emit(self.udid)
-                        self.told.emit("Wi-Fi is set up too")
+                        self.told.emit("Wi-Fi is set up")
                 finally:
                     await lockdown.close()
         except Exception:
@@ -462,6 +533,7 @@ class Engine(QObject):
         where = "over Wi-Fi" if self.mode == "wifi" else "over USB"
         self.state.emit("connecting", f"Looking for your iPhone {where}")
         if self.mode == "usb":
+            await self._developer_mode()
             await self._set_up_wifi_by_cable()
         for attempt in range(2):
             async with self._tunnel() as rsd:
@@ -490,7 +562,11 @@ class Engine(QObject):
             self.latest = (data, width, height, crop, rotation)
             if not first.is_set():
                 first.set()
+                self._was_live = True
                 self.state.emit("live", "")
+                if self.first_time and self.udid in self._paired():
+                    self.moved.emit("wifi")
+                    self.told.emit("Wi-Fi is set up. You can unplug.")
             if not self._picture_pending:
                 self._picture_pending = True
                 self.picture.emit()
@@ -543,7 +619,10 @@ class Engine(QObject):
         while True:
             kind, *args = await self._input.get()
             if kind == "steps":
-                await self._run_steps(stream, *args)
+                steps, rotation, from_file = args
+                outcome = await self._run_steps(stream, steps, rotation)
+                if from_file:
+                    self.ran.emit(outcome)
                 continue
             for attempt in range(2):
                 try:
@@ -559,8 +638,13 @@ class Engine(QObject):
                     if attempt == 0:
                         await stream.reset()
 
-    async def _run_steps(self, stream, steps: list[tuple], rotation: int) -> None:
+    async def _run_steps(self, stream, steps: list[tuple], rotation: int) -> str:
         self.told.emit("Running")
+        outcome = await self._steps(stream, steps, rotation)
+        self.told.emit(outcome)
+        return outcome
+
+    async def _steps(self, stream, steps: list[tuple], rotation: int) -> str:
         for number, (kind, *args) in enumerate(steps, 1):
             try:
                 if kind == "wait":
@@ -575,14 +659,12 @@ class Engine(QObject):
                 else:
                     await self._drag(stream, rotation, *args)
             except CommandError as error:
-                self.told.emit(f"Stopped: {error}")
-                return
+                return f"Stopped: {error}"
             except Exception as error:
                 log.warning("step %d (%s) failed", number, kind, exc_info=True)
                 await stream.reset()
-                self.told.emit(f"Stopped at step {number}: {explain(error)}")
-                return
-        self.told.emit("Done")
+                return f"Stopped at step {number}: {explain(error)}"
+        return "Done"
 
     @staticmethod
     async def _drag(stream, rotation: int, x1, y1, x2, y2, seconds: float) -> None:

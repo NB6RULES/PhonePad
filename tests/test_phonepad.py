@@ -127,7 +127,7 @@ def test_cable_without_apple_devices(win, monkeypatch, tmp_path):
         def stop(self): raise RuntimeError("stop")
         monkeypatch.setattr(engine.Engine,"_tunnel",stop)
         async def skip(self): pass
-        monkeypatch.setattr(engine.Engine,"_set_up_wifi_by_cable",skip)
+        monkeypatch.setattr(engine.Engine,"_set_up_wifi_by_cable",skip); monkeypatch.setattr(engine.Engine,"_developer_mode",skip)
         with pytest.raises(RuntimeError): asyncio.run(e._session())
         assert seen==want
 

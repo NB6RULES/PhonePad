@@ -56,6 +56,7 @@ def _phone_parts() -> None:
     import pymobiledevice3.remote.core_device.device_info
     import pymobiledevice3.remote.core_device.display_service
     import pymobiledevice3.remote.userspace_tunnel
+    import pymobiledevice3.services.amfi
     import pymobiledevice3.services.cryptexd
     import pymobiledevice3.services.mobile_image_mounter  # noqa: F401
 

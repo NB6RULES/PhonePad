@@ -1,6 +1,7 @@
 # PhonePad
 
-See and control your iPhone or Android phone from Windows, over Wi-Fi. No cable, no jailbreak or root, and no app to install on the phone.
+See and control your iPhone or Android phone from Windows, over Wi-Fi. No jailbreak or root, and no app to install on the phone.
+An iPhone needs a cable once, to set it up.
 
 <a href="https://github.com/NB6RULES/PhonePad/releases/latest/download/PhonePad-Setup.exe"><img src="docs/download.svg" width="280" height="60" alt="Download for Windows"></a>
 
@@ -10,7 +11,7 @@ See and control your iPhone or Android phone from Windows, over Wi-Fi. No cable,
 
 You need Windows 10 or 11 (64-bit) and one of these:
 
-- An iPhone on iOS 27 with Developer Mode on
+- An iPhone on iOS 27
 - An Android phone on Android 11 or later for Wi-Fi, or Android 5 or later with a cable
 
 Press the button above, then run `PhonePad-Setup.exe`.
@@ -24,12 +25,18 @@ Put the PC and phone on the same Wi-Fi. If the firewall asks, allow private netw
 
 **iPhone**
 
-1. In PhonePad, choose **iPhone**, then **Pair over Wi-Fi**.
-2. On the iPhone, open Settings > Privacy & Security > Developer Mode, tap your PC under Other Devices, and type in the
-   code. If your PC isn't listed, connect with a cable once; that sets up Wi-Fi too.
+1. In PhonePad, choose **iPhone**, then **Set up with a cable**. If you don't have Apple's free Apple Devices app,
+   PhonePad offers it. Keep it open while you use the cable.
+2. Plug the iPhone in, unlock it and tap **Trust**.
+3. If PhonePad asks, turn on Developer Mode in Settings > Privacy & Security. The iPhone restarts; unlock it and tap
+   **Turn On**. The switch is hidden until PhonePad has connected once.
+4. When the picture appears and PhonePad says **Wi-Fi is set up**, unplug the cable.
 
-The first connection takes longer, because it downloads Apple's developer image. A cable also works, but needs Apple's
-free Apple Devices app; PhonePad offers it if it's missing.
+The first connection takes longer, because it downloads Apple's developer image. Developer Mode lowers some of the
+iPhone's protection, so leave it on only if you use it.
+
+To pair with no cable, choose **Pair without a cable**, then open the Developer Mode page on the iPhone and tap your PC
+under Other Devices. Some iPhones don't list the PC there.
 
 **Android**
 
@@ -39,8 +46,13 @@ free Apple Devices app; PhonePad offers it if it's missing.
 
 Menu names vary a little between phones.
 
-If the phone can't find the PC, right-click PhonePad and choose **Allow in Windows Firewall**, and turn off any VPN.
-It lets in devices on your own network only.
+## If it doesn't connect
+
+- **iPhone not found:** wake and unlock it, check that both are on the same Wi-Fi, and turn off any VPN on the PC and phone.
+- **"Are you on a call?":** iOS blocks the picture while an app uses the microphone or camera. It connects by itself after
+  you hang up or close that app.
+- **The phone can't find the PC while pairing:** right-click PhonePad and choose **Allow in Windows Firewall**. It lets in
+  devices on your own network only.
 
 ## Use
 
@@ -65,6 +77,20 @@ Run several steps from one line, for example `open App Store; wait 2; swipe up`.
 | `wait SECONDS` | Pauses |
 
 Points are percentages of the picture: `0 0` is top left and `100 100` is bottom right.
+
+## Let Claude use it
+
+Right-click PhonePad and turn on **Let Claude send commands**. Claude, or any program on your PC, can then work the phone in
+the background, without taking over your screen. It's off until you turn it on.
+
+Write one command line, ending with a line break, to `%LOCALAPPDATA%\PhonePad\remote\command.txt`:
+
+```
+#1 open App Store; wait 2
+```
+
+PhonePad runs it, then saves the answer (`#1 Done`) in `result.txt` and the phone's screen in `screen.jpg`, in the same
+folder. The number is optional. `look` only takes a picture. The files are deleted when you turn this off or close PhonePad.
 
 ## Privacy
 

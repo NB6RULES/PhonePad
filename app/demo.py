@@ -33,9 +33,11 @@ class DemoEngine(Engine):
     def button(self, name) -> None:
         self.log.append(("button", name))
 
-    def run(self, steps, rotation) -> None:
+    def run(self, steps, rotation, from_file=False) -> None:
         self.log.append(("steps", steps, rotation))
         self.told.emit("Done")
+        if from_file:
+            self.ran.emit("Done")
 
     def draw(self) -> None:
         w, h = 440, 956

@@ -57,6 +57,22 @@ jobs:
           $rules = @(Get-NetFirewallApplicationFilter -Program $exe | Get-NetFirewallRule)
           $rules | Format-Table DisplayName, Action, Enabled, Direction
           if ($rules.Count -lt 1 -or @($rules | Where-Object Action -ne "Allow").Count) { throw "Wrong rules" }
+      - name: Take commands from a file, only when turned on
+        run: |
+          $data = "$env:LOCALAPPDATA\PhonePad"
+          $exe = "$env:LOCALAPPDATA\Programs\PhonePad\PhonePad.exe"
+          New-Item -ItemType Directory -Force "$data\remote" | Out-Null
+          function Ask { [IO.File]::WriteAllText("$data\remote\command.txt", "#5 look`n"); Start-Sleep 5; Test-Path "$data\remote\result.txt" }
+          $app = Start-Process $exe -PassThru; Start-Sleep 12
+          if (Ask) { throw "It ran a command while turned off" }
+          Stop-Process -Id $app.Id -Force; Start-Sleep 2
+          Set-Content "$data\settings.ini" "[General]`nremote=true"
+          $app = Start-Process $exe -PassThru; Start-Sleep 12
+          if (-not (Ask)) { Get-Content "$data\phonepad.log"; throw "No answer" }
+          $answer = (Get-Content "$data\remote\result.txt" -Raw).Trim()
+          if ($answer -ne "#5 Done") { throw "Wrong answer: $answer" }
+          Stop-Process -Id $app.Id -Force; Start-Sleep 2
+          Remove-Item "$data\settings.ini"
       - name: Update it while it runs, as the Update button does
         run: |
           $exe = "$env:LOCALAPPDATA\Programs\PhonePad\PhonePad.exe"
