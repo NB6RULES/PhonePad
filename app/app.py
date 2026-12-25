@@ -765,10 +765,9 @@ class Phone(QWidget):
         else:
             self.card.show_card(
                 "On your iPhone",
-                "1. Open Settings, then Developer, then Paired Macs.\n\n"
+                "1. Open Settings > Privacy & Security > Developer Mode. Turn it on if it's off.\n\n"
                 f"2. Tap {self.pc_name} under Other Devices, then Pair.\n\n"
-                "3. The code will appear here.\n\n"
-                "No Developer menu? Turn it on in Privacy & Security > Developer Mode.",
+                "3. Enter your iPhone passcode if it asks. The code to type next will appear here.",
                 other=cancel,
             )
 
@@ -779,8 +778,8 @@ class Phone(QWidget):
         self.card.show_card(
             f"Can't see {self.pc_name}?",
             "Windows Firewall may be blocking it. Press the button and choose Yes.\n\n"
-            "Then leave Paired Macs on your iPhone and open it again. Other Devices appears once your iPhone finds "
-            "this PC.\n\nTurn off any VPN on both.",
+            "Then leave the Developer Mode page on your iPhone and open it again. Turn off any VPN on both.\n\n"
+            "Still nothing? Connect with a cable once from the menu. That sets up Wi-Fi too.",
             ("Allow in Windows Firewall", self.allow_firewall), ("Cancel", self.engine.retry))
 
     def allow_firewall(self) -> None:

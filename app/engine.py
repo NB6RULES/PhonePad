@@ -424,7 +424,35 @@ class Engine(QObject):
         udid = self.udid if self.udid in known else known[-1]
         return UserspaceRsdTunnel(serial=udid, autopair=False, remotepairing=True)
 
+    async def _set_up_wifi_by_cable(self) -> None:
+        """A phone that trusts this PC over the cable will also pair it for Wi-Fi, without asking."""
+        from pymobiledevice3.exceptions import RemotePairingCompletedError
+        from pymobiledevice3.lockdown import create_using_usbmux
+        from pymobiledevice3.remote.tunnel_service import RemotePairingLockdownService
+
+        try:
+            async with asyncio.timeout(60):
+                lockdown = await create_using_usbmux(autopair=True)
+                try:
+                    if lockdown.udid not in self._paired():
+                        service = await RemotePairingLockdownService.create(lockdown)
+                        try:
+                            with contextlib.suppress(RemotePairingCompletedError):
+                                await service.connect(autopair=True)
+                        finally:
+                            await service.close()
+                    if lockdown.udid in self._paired() and self.udid != lockdown.udid:
+                        self.udid = lockdown.udid
+                        self.paired.emit(self.udid)
+                        self.told.emit("Wi-Fi is set up too")
+                finally:
+                    await lockdown.close()
+        except Exception:
+            # The cable connection below reports its own problems; this is a bonus.
+            log.warning("Wi-Fi was not set up over the cable", exc_info=True)
+
     async def _session(self) -> None:
+        from pymobiledevice3.exceptions import AlreadyMountedError
         from pymobiledevice3.services.mobile_image_mounter import auto_mount
 
         if self.mode == "usb" and not await asyncio.to_thread(apple_driver_answers):
@@ -433,6 +461,8 @@ class Engine(QObject):
                 await asyncio.sleep(2)
         where = "over Wi-Fi" if self.mode == "wifi" else "over USB"
         self.state.emit("connecting", f"Looking for your iPhone {where}")
+        if self.mode == "usb":
+            await self._set_up_wifi_by_cable()
         for attempt in range(2):
             async with self._tunnel() as rsd:
                 if DISPLAY_SERVICE in (rsd.peer_info or {}).get("Services", {}):
@@ -441,7 +471,11 @@ class Engine(QObject):
                 if attempt:
                     raise RuntimeError("The iPhone isn't offering its screen. Restart it and try again.")
                 self.state.emit("connecting", "Preparing your iPhone. The first time takes a minute.")
-                await auto_mount(rsd)
+                try:
+                    await auto_mount(rsd)
+                except AlreadyMountedError:
+                    # An older image, from another tool, that has no screen service.
+                    await auto_mount(rsd, replace=True)
 
     async def _show(self, rsd) -> None:
         self.state.emit("connecting", "Starting the picture")

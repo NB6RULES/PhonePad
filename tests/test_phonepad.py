@@ -126,5 +126,30 @@ def test_cable_without_apple_devices(win, monkeypatch, tmp_path):
         monkeypatch.setattr(engine,"apple_driver_answers",lambda: next(answers))
         def stop(self): raise RuntimeError("stop")
         monkeypatch.setattr(engine.Engine,"_tunnel",stop)
+        async def skip(self): pass
+        monkeypatch.setattr(engine.Engine,"_set_up_wifi_by_cable",skip)
         with pytest.raises(RuntimeError): asyncio.run(e._session())
         assert seen==want
+
+def test_cable_sets_up_wifi_and_never_blocks_the_cable(monkeypatch):
+    import pymobiledevice3.lockdown as L, pymobiledevice3.remote.tunnel_service as T
+    from pymobiledevice3.exceptions import RemotePairingCompletedError
+    known=[]; closed=[]
+    class Lock:
+        udid="PHONE"
+        async def close(self): closed.append("lockdown")
+    class Service:
+        async def connect(self,autopair): known.append("PHONE"); raise RemotePairingCompletedError()
+        async def close(self): closed.append("service")
+        @classmethod
+        async def create(cls,l): return cls()
+    async def usb(**k): return Lock()
+    monkeypatch.setattr(L,"create_using_usbmux",usb); monkeypatch.setattr(T,"RemotePairingLockdownService",Service)
+    monkeypatch.setattr(engine.Engine,"_paired",staticmethod(lambda: list(known)))
+    e=engine.Engine("usb",kind="iphone"); got=[]; e.paired.connect(got.append)
+    asyncio.run(e._set_up_wifi_by_cable()); assert got==["PHONE"]==[e.udid] and closed==["service","lockdown"]
+    async def broken(**k): raise OSError("no phone")
+    monkeypatch.setattr(L,"create_using_usbmux",broken); asyncio.run(e._set_up_wifi_by_cable())
+
+def test_pairing_steps_name_the_right_page(win):
+    win.on_state("pairing","MY-PC"); assert "Privacy & Security > Developer Mode" in win.card.body and "MY-PC" in win.card.body

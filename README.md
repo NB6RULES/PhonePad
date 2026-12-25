@@ -25,7 +25,8 @@ Put the PC and phone on the same Wi-Fi. If the firewall asks, allow private netw
 **iPhone**
 
 1. In PhonePad, choose **iPhone**, then **Pair over Wi-Fi**.
-2. On the iPhone, open Settings > Developer > Paired Macs, tap your PC and type in the code.
+2. On the iPhone, open Settings > Privacy & Security > Developer Mode, tap your PC under Other Devices, and type in the
+   code. If your PC isn't listed, connect with a cable once; that sets up Wi-Fi too.
 
 The first connection takes longer, because it downloads Apple's developer image. A cable also works, but needs Apple's
 free Apple Devices app; PhonePad offers it if it's missing.
@@ -72,7 +73,7 @@ The picture and your input stay between the PC and the phone. PhonePad contacts 
 The pairing keys are in `.pymobiledevice3` (iPhone) and `.android` (Android) in your Windows user folder. Anyone who has
 them could control your phone on the same network, so don't share them. To cut a PC off:
 
-- iPhone: remove it in Settings > Developer > Paired Macs.
+- iPhone: remove it in Settings > Developer > Paired Computers.
 - Android: remove it in Developer options > Wireless debugging, and turn Wireless debugging off when you don't need it.
 
 ## Remove
