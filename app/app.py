@@ -370,13 +370,14 @@ class Phone(QWidget):
         self._build_strip()
         self._build_bar()
         engine.told.connect(self.tell)
-        self.updater = Updater()
+        self.updater = Updater(DATA)
         self.updating = False
         self.banner = Banner(self)
         self.banner.go.clicked.connect(self.update_now)
         self.updater.found.connect(self.offer_update)
         self.updater.nothing.connect(self.tell)
         self.updater.failed.connect(self.update_failed)
+        self.updater.progress.connect(lambda percent: self.banner.say(f"Downloading {percent}%", False))
         self.updater.ready.connect(self.finish_update)
 
         engine.state.connect(self.on_state)
@@ -612,7 +613,7 @@ class Phone(QWidget):
 
     def finish_update(self) -> None:
         self.banner.say("Restarting PhonePad", False)
-        install_after_exit()
+        install_after_exit(self.updater.setup)
         self.close()
 
     def use_mode(self, mode: str) -> None:
@@ -707,14 +708,21 @@ def set_up_logging() -> None:
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     logging.basicConfig(level=logging.INFO, handlers=[handler])
     logging.getLogger("phonepad").info("PhonePad %s", VERSION)
-    if sys.stdout is None:  # pythonw has no console
+    if sys.stdout is None:  # a windowed app has no console
         sys.stdout = sys.stderr = open(os.devnull, "w")
 
 
 def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == "--self-test":
+        import selftest
+
+        return selftest.run(sys.argv[2])
     set_up_logging()
     if sys.platform == "win32":
         import ctypes
+
+        # The installer waits for this to go away. Windows drops it when PhonePad closes.
+        ctypes.windll.kernel32.CreateMutexW(None, False, "PhonePadRunning")
 
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PhonePad.PhonePad")
     app = QApplication(sys.argv)
@@ -736,8 +744,6 @@ def main() -> int:
     engine.start()
     if "--updated" in sys.argv:
         window.tell(f"Updated to {VERSION}")
-    elif "--update-failed" in sys.argv:
-        window.tell(f"The update didn't work, so {VERSION} is back")
     if "--demo" not in sys.argv:
         window.updater.start()
     return app.exec()

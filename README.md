@@ -2,14 +2,14 @@
 
 See and control your iPhone from Windows, over Wi-Fi. No cable, no jailbreak and nothing to install on the phone.
 
-<img src="docs/phonepad.png" width="300" alt="PhonePad: an iPhone-shaped window with a control strip and a command bar">
+<a href="https://github.com/NB6RULES/PhonePad/releases/latest/download/PhonePad-Setup.exe"><img src="docs/download.svg" width="280" height="60" alt="Download for Windows"></a>
 
 ## Install
 
-You need Windows 10 or 11, Python 3.11 to 3.13, and an iPhone on iOS 27 with Developer Mode on.
+You need Windows 10 or 11 (64-bit) and an iPhone on iOS 27 with Developer Mode on.
 
-1. Download `PhonePad.zip` from the [latest release](https://github.com/NB6RULES/PhonePad/releases/latest).
-2. Extract it and run `Install PhonePad.bat`. The installer isn't signed, so Windows may warn you.
+Press the button above, then run `PhonePad-Setup.exe`.
+It isn't signed, so Windows may warn you. If you're happy to go on, choose **More info > Run anyway**.
 
 PhonePad tells you when a new version is out. It installs one only when you press **Update**.
 
@@ -53,13 +53,16 @@ The pairing key is in the `.pymobiledevice3` folder in your Windows user folder.
 your iPhone on the same network, so don't share it. To cut a PC off, remove it on the iPhone in
 Settings > Developer > Paired Macs.
 
-## Release a new version
-
-Change `app/VERSION` and push to `main`. GitHub tests it on Windows and publishes the release.
-
 ## Remove
 
-Delete `%LOCALAPPDATA%\PhonePad` and the two shortcuts. The log is `%LOCALAPPDATA%\PhonePad\phonepad.log`.
+Uninstall PhonePad in Windows Settings > Apps. Settings and the log stay in `%LOCALAPPDATA%\PhonePad`.
+
+## Work on it
+
+Use Python 3.13: `pip install -r requirements.txt -r requirements-build.txt`, then `python app/app.py`. Add `--demo` to
+try the window without a phone, and run `pytest` for the tests.
+
+To release, change `app/VERSION` and push to `main`. GitHub builds the installer, tries it on Windows and publishes it.
 
 ## Licence
 

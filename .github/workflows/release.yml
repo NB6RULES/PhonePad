@@ -1,4 +1,4 @@
-name: Test and release
+name: Build and release
 
 on:
   push:
@@ -10,47 +10,68 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  build:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Build the download
-        run: python tools/build_zip.py
-      - name: Install from the download, as a user would
-        shell: cmd
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install --only-binary=:all: -r requirements.txt -r requirements-build.txt
+      - run: python -m pytest -q tests
+      - name: Build PhonePad.exe
         run: |
-          powershell -NoProfile -Command "Expand-Archive dist\PhonePad.zip dist\x"
-          set PHONEPAD_PYTHON=python
-          call "dist\x\PhonePad\Install PhonePad.bat" /quiet || exit /b 1
-          if not exist "%LOCALAPPDATA%\PhonePad\app\venv\Scripts\pythonw.exe" exit /b 1
-      - name: Start the installed app
-        shell: pwsh
+          python tools/notices.py
+          pyinstaller --noconfirm packaging/phonepad.spec
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Build the installer
         run: |
-          $app = "$env:LOCALAPPDATA\PhonePad\app"
-          $p = Start-Process "$app\venv\Scripts\pythonw.exe" -ArgumentList "app.py" -WorkingDirectory $app -PassThru
-          Start-Sleep 20
-          Get-Content "$env:LOCALAPPDATA\PhonePad\phonepad.log"
-          if ($p.HasExited) { throw "PhonePad closed with code $($p.ExitCode)" }
-          if (Select-String -Path "$env:LOCALAPPDATA\PhonePad\phonepad.log" -Pattern "Traceback") { throw "Errors in the log" }
-          Stop-Process -Id $p.Id -Force
-          Get-Process pythonw -ErrorAction SilentlyContinue | Stop-Process -Force
-      - name: Run the tests with the installed parts
-        shell: cmd
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc /Q "/DVersion=$((Get-Content app/VERSION).Trim())" packaging/installer.iss
+          if ($LASTEXITCODE) { exit 1 }
+          Get-Item dist/PhonePad-Setup.exe | Select-Object Name, Length
+      - name: Install it and check every part
         run: |
-          set PY=%LOCALAPPDATA%\PhonePad\app\venv\Scripts\python.exe
-          "%PY%" -m pip install -q pytest numpy || exit /b 1
-          "%PY%" -m pytest -q tests
+          $setup = Start-Process dist/PhonePad-Setup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          if ($setup.ExitCode) { throw "Setup failed: $($setup.ExitCode)" }
+          $exe = "$env:LOCALAPPDATA\Programs\PhonePad\PhonePad.exe"
+          $test = Start-Process $exe -ArgumentList "--self-test","$pwd\selftest.txt" -PassThru
+          if (-not $test.WaitForExit(120000)) { throw "The self-test hung" }
+          Get-Content selftest.txt
+          if ($test.ExitCode) { throw "The self-test failed" }
+      - name: Update it while it runs, as the Update button does
+        run: |
+          $exe = "$env:LOCALAPPDATA\Programs\PhonePad\PhonePad.exe"
+          $log = "$env:LOCALAPPDATA\PhonePad\phonepad.log"
+          $app = Start-Process $exe -PassThru
+          Start-Sleep 12
+          if ($app.HasExited) { Get-Content $log; throw "PhonePad closed by itself" }
+          $setup = Start-Process dist/PhonePad-Setup.exe -ArgumentList "/SILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-","/RELAUNCH=1" -PassThru
+          Start-Sleep 4
+          if ($setup.HasExited) { throw "Setup did not wait for PhonePad to close" }
+          Stop-Process -Id $app.Id -Force
+          if (-not $setup.WaitForExit(120000)) { throw "Setup hung" }
+          if ($setup.ExitCode) { throw "Update failed: $($setup.ExitCode)" }
+          Start-Sleep 10
+          $new = Get-Process PhonePad -ErrorAction SilentlyContinue
+          Get-Content $log
+          if (-not $new -or $new.Id -contains $app.Id) { throw "The new version did not open" }
+          if (Select-String -Path $log -Pattern "Traceback") { throw "Errors in the log" }
+          $new | Stop-Process -Force
       - uses: actions/upload-artifact@v4
         with:
-          name: PhonePad
-          path: dist/PhonePad.zip
+          name: PhonePad-Setup
+          path: dist/PhonePad-Setup.exe
 
   release:
-    needs: test
+    needs: build
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
@@ -62,12 +83,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: PhonePad
+          name: PhonePad-Setup
       - name: Publish when app/VERSION is new
         run: |
           tag="v$(tr -d '[:space:]' < app/VERSION)"
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "$tag is already out"
           else
-            gh release create "$tag" PhonePad.zip --target "$GITHUB_SHA" --title "PhonePad ${tag#v}" --generate-notes
+            gh release create "$tag" PhonePad-Setup.exe --target "$GITHUB_SHA" --title "PhonePad ${tag#v}" --generate-notes
           fi

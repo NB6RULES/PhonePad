@@ -75,6 +75,25 @@ def explain(error: BaseException) -> str:
     return text or name
 
 
+def allow_ipv4_only() -> None:
+    """Let discovery work on PCs where IPv6 is turned off; the library insists on both."""
+    from pymobiledevice3 import bonjour
+
+    async def open_sockets():
+        queue: asyncio.Queue = asyncio.Queue()
+        opened, error = [], None
+        for bind in (bonjour._bind_ipv4, bonjour._bind_ipv6_all_ifaces):
+            try:
+                opened.append(await bind(queue))
+            except OSError as caught:
+                error = caught
+        if not opened:
+            raise error
+        return opened, queue
+
+    bonjour._open_mdns_sockets = open_sockets
+
+
 class _Viewer:
     """Stands in for a connected viewer, so the stream keeps asking for fresh pictures."""
 
@@ -288,6 +307,7 @@ class Engine(QObject):
         self._wake = asyncio.Event()
         self._input = InputQueue()
         self.state.emit("loading", "Starting")
+        allow_ipv4_only()
         while not self._quit:
             self._wake.clear()
             if self._want_pair:

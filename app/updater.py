@@ -2,7 +2,7 @@
 """Finds a newer PhonePad on GitHub and, once the user says so, downloads and installs it.
 
 The download must come from this project's GitHub releases and match the SHA-256 that
-GitHub publishes for it. The swap itself is done by apply_update.py after PhonePad closes.
+GitHub publishes for it. The download is the normal installer, which swaps the files after PhonePad closes.
 """
 
 from __future__ import annotations
@@ -10,15 +10,12 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
-import shutil
 import subprocess
 import sys
 import threading
 import urllib.request
-import zipfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -28,9 +25,8 @@ REPO = "NB6RULES/PhonePad"
 LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES = f"https://github.com/{REPO}/releases/latest"
 DOWNLOADS = f"https://github.com/{REPO}/releases/download/"
-ASSET = "PhonePad.zip"
-INSIDE = "PhonePad/app/"
-MAX_BYTES = 30_000_000
+ASSET = "PhonePad-Setup.exe"
+MAX_BYTES = 400_000_000
 CHECK_EVERY_MS = 6 * 60 * 60 * 1000
 
 HERE = Path(__file__).resolve().parent
@@ -61,48 +57,47 @@ def read_release(release: dict, current: str = VERSION) -> dict | None:
             raise UpdateError("the download is not from PhonePad's releases")
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
             raise UpdateError("GitHub gave no checksum for the download")
-        return {"version": version, "url": url, "sha256": digest.removeprefix("sha256:")}
+        return {"version": version, "url": url, "sha256": digest.removeprefix("sha256:"), "size": int(asset.get("size") or 0)}
     raise UpdateError("the release has no download yet")
 
 
-def _get(url: str, limit: int) -> bytes:
+def _open(url: str):
     request = urllib.request.Request(url, headers={"User-Agent": f"PhonePad/{VERSION}"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        data = response.read(limit + 1)
-    if len(data) > limit:
-        raise UpdateError("the download is too large")
-    return data
+    return urllib.request.urlopen(request, timeout=30)
 
 
-def unpack(data: bytes, sha256: str, version: str, staged: Path) -> None:
-    """Check the download and lay out its app files in ``staged``."""
-    import io
-
-    if hashlib.sha256(data).hexdigest() != sha256:
-        raise UpdateError("the download is damaged")
-    shutil.rmtree(staged, ignore_errors=True)
-    staged.mkdir(parents=True)
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        for info in archive.infolist():
-            if info.is_dir() or not info.filename.startswith(INSIDE):
-                continue
-            name = info.filename.removeprefix(INSIDE)
-            # The app is one flat folder: anything else in there is a mistake or an attack.
-            if name != PurePosixPath(name).name or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", name):
-                raise UpdateError(f"unexpected file: {name}")
-            if info.file_size > MAX_BYTES:
-                raise UpdateError("a file is too large")
-            (staged / name).write_bytes(archive.read(info))
-    for needed in ("app.py", "apply_update.py", "requirements.txt", "VERSION"):
-        if not (staged / needed).is_file():
-            raise UpdateError(f"the download has no {needed}")
-    if (staged / "VERSION").read_text(encoding="ascii").strip() != version:
-        raise UpdateError("the download is a different version")
+def save_checked(source, size: int, sha256: str, target: Path, progress=lambda percent: None) -> None:
+    """Copy ``source`` to ``target``, keeping it only when it matches the published checksum."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_suffix(".part")
+    seen, digest, told = 0, hashlib.sha256(), -1
+    try:
+        with open(part, "wb") as out:
+            while block := source.read(1 << 18):
+                seen += len(block)
+                if seen > MAX_BYTES:
+                    raise UpdateError("the download is too large")
+                digest.update(block)
+                out.write(block)
+                percent = min(99, seen * 100 // size) if size else 0
+                if percent != told:
+                    told = percent
+                    progress(percent)
+        if digest.hexdigest() != sha256:
+            raise UpdateError("the download is damaged")
+        part.replace(target)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def can_install() -> bool:
-    """Only the installed copy updates itself. A copy run from source is left alone."""
-    return Path(sys.prefix).resolve() == HERE / "venv"
+    """Only the installed app updates itself. A copy run from source is left alone."""
+    return sys.platform == "win32" and bool(getattr(sys, "frozen", False))
+
+
+def install_after_exit(setup: Path) -> None:
+    """Run the new installer. It waits for PhonePad to close, then opens the new version."""
+    subprocess.Popen([str(setup), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/RELAUNCH=1"])
 
 
 class Updater(QObject):
@@ -111,8 +106,12 @@ class Updater(QObject):
     failed = Signal(str)
     ready = Signal()  # downloaded and checked; close PhonePad to install
 
-    def __init__(self) -> None:
+    progress = Signal(int)
+
+    def __init__(self, folder: Path) -> None:
         super().__init__()
+        self.folder = folder / "updates"
+        self.setup: Path | None = None
         self.offer: dict | None = None
         self._busy = threading.Lock()
         self._timer = QTimer(self, interval=CHECK_EVERY_MS)
@@ -139,9 +138,14 @@ class Updater(QObject):
 
         threading.Thread(target=run, name="update", daemon=True).start()
 
+    @staticmethod
+    def _latest() -> dict:
+        with _open(LATEST) as response:
+            return json.loads(response.read(2_000_000))
+
     def _check(self, asked: bool) -> None:
         try:
-            self.offer = read_release(json.loads(_get(LATEST, 2_000_000)))
+            self.offer = read_release(self._latest())
         except Exception as error:
             log.info("update check failed: %s", error)
             if asked:
@@ -157,8 +161,12 @@ class Updater(QObject):
         if offer is None:
             return
         try:
-            data = _get(offer["url"], MAX_BYTES)
-            unpack(data, offer["sha256"], offer["version"], HERE / "update")
+            for old in self.folder.glob("PhonePad-Setup*"):
+                old.unlink(missing_ok=True)
+            target = self.folder / f"PhonePad-Setup-{offer['version']}.exe"
+            with _open(offer["url"]) as response:
+                save_checked(response, offer["size"], offer["sha256"], target, self.progress.emit)
+            self.setup = target
         except Exception as error:
             log.warning("update failed", exc_info=True)
             self.failed.emit(str(error) if isinstance(error, UpdateError) else "Check your internet connection")
