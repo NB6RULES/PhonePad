@@ -61,15 +61,11 @@ jobs:
         run: |
           $exe = "$env:LOCALAPPDATA\Programs\PhonePad\PhonePad.exe"
           $log = "$env:LOCALAPPDATA\PhonePad\phonepad.log"
-          $app = Start-Process $exe -PassThru
-          Start-Sleep 12
-          if ($app.HasExited) { Get-Content $log; throw "PhonePad closed by itself" }
-          $setup = Start-Process dist/PhonePad-Setup.exe -ArgumentList "/SILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-","/RELAUNCH=1" -PassThru
-          Start-Sleep 4
-          if ($setup.HasExited) { throw "Setup did not wait for PhonePad to close" }
-          Stop-Process -Id $app.Id -Force
-          if (-not $setup.WaitForExit(120000)) { throw "Setup hung" }
-          if ($setup.ExitCode) { throw "Update failed: $($setup.ExitCode)" }
+          $setup = (Resolve-Path dist/PhonePad-Setup.exe).Path
+          $app = Start-Process $exe -ArgumentList "--try-update","`"$setup`"" -PassThru
+          if (-not $app.WaitForExit(40000)) { Get-Content $log; throw "PhonePad did not close to update" }
+          $until = (Get-Date).AddSeconds(120)
+          while (-not (Get-Process PhonePad -ErrorAction SilentlyContinue | Where-Object Id -ne $app.Id) -and (Get-Date) -lt $until) { Start-Sleep 1 }
           Start-Sleep 10
           $new = Get-Process PhonePad -ErrorAction SilentlyContinue
           Get-Content $log

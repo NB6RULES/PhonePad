@@ -650,7 +650,12 @@ class Phone(QWidget):
 
     def finish_update(self) -> None:
         self.banner.say("Restarting PhonePad", False)
-        install_after_exit(self.updater.setup)
+        try:
+            install_after_exit(self.updater.setup)
+        except OSError as error:
+            logging.getLogger("phonepad").exception("the installer did not start")
+            self.update_failed(error.strerror or "The installer did not start")
+            return
         self.close()
 
     def get_apple_devices(self) -> None:
@@ -802,6 +807,8 @@ def set_up_logging() -> None:
     logging.getLogger("phonepad").info("PhonePad %s", VERSION)
     if sys.stdout is None:  # a windowed app has no console
         sys.stdout = sys.stderr = open(os.devnull, "w")
+    # Without a console an error in a button would vanish, so it goes to the log.
+    sys.excepthook = lambda *error: logging.getLogger("phonepad").error("unexpected error", exc_info=error)
 
 
 def main() -> int:
@@ -842,6 +849,9 @@ def main() -> int:
         window.tell(f"Updated to {VERSION}")
     if "--demo" not in sys.argv:
         window.updater.start()
+    if "--try-update" in sys.argv:  # the release test: go through the same steps as the Update button
+        window.updater.setup = Path(sys.argv[sys.argv.index("--try-update") + 1])
+        QTimer.singleShot(8000, window.updater.ready.emit)
     return app.exec()
 
 

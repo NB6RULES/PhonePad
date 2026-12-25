@@ -172,14 +172,3 @@ class Updater(QObject):
             self.failed.emit(str(error) if isinstance(error, UpdateError) else "Check your internet connection")
             return
         self.ready.emit()
-
-
-def install_after_exit() -> None:
-    """Start the helper that swaps the files once this process has gone."""
-    python = Path(sys.prefix) / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    same = (HERE / "requirements.txt").read_bytes() == (HERE / "update/requirements.txt").read_bytes()
-    flags = 0
-    if os.name == "nt":
-        # New parts take a minute to download, so show a window then.
-        flags = subprocess.CREATE_NO_WINDOW if same else subprocess.CREATE_NEW_CONSOLE
-    subprocess.Popen([str(python), str(HERE / "apply_update.py"), str(os.getpid())], cwd=HERE, creationflags=flags)

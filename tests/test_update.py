@@ -46,3 +46,24 @@ def test_banner_waits_for_the_user(tmp_path, monkeypatch):
     w.banner.later.click(); assert not w.banner.isVisible() and not called
     w.offer_update("9.9.9"); w.banner.go.click(); assert called and not w.banner.go.isVisible()
     w.update_failed("x"); assert w.banner.go.isVisible(); w.hide()
+
+def test_update_starts_the_installer_and_closes(tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    q = QApplication.instance() or QApplication([])
+    import app, demo
+    ran = []; monkeypatch.setattr(updater.subprocess, "Popen", lambda command, **more: ran.append(command))
+    w = app.Phone(demo.DemoEngine(), QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat)); w.show()
+    w.updater.setup = tmp_path / "PhonePad-Setup-9.9.9.exe"
+    w.finish_update()
+    assert ran[0][0] == str(w.updater.setup) and "/RELAUNCH=1" in ran[0] and not w.isVisible()
+
+def test_update_says_so_when_the_installer_cannot_start(tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    q = QApplication.instance() or QApplication([])
+    import app, demo
+    w = app.Phone(demo.DemoEngine(), QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat)); w.show()
+    w.updater.setup = tmp_path / "missing.exe"
+    w.finish_update()
+    assert w.isVisible() and w.banner.go.isVisible(); w.hide()
