@@ -1,0 +1,73 @@
+name: Test and release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build the download
+        run: python tools/build_zip.py
+      - name: Install from the download, as a user would
+        shell: cmd
+        run: |
+          powershell -NoProfile -Command "Expand-Archive dist\PhonePad.zip dist\x"
+          set PHONEPAD_PYTHON=python
+          call "dist\x\PhonePad\Install PhonePad.bat" /quiet || exit /b 1
+          if not exist "%LOCALAPPDATA%\PhonePad\app\venv\Scripts\pythonw.exe" exit /b 1
+      - name: Start the installed app
+        shell: pwsh
+        run: |
+          $app = "$env:LOCALAPPDATA\PhonePad\app"
+          $p = Start-Process "$app\venv\Scripts\pythonw.exe" -ArgumentList "app.py" -WorkingDirectory $app -PassThru
+          Start-Sleep 20
+          Get-Content "$env:LOCALAPPDATA\PhonePad\phonepad.log"
+          if ($p.HasExited) { throw "PhonePad closed with code $($p.ExitCode)" }
+          if (Select-String -Path "$env:LOCALAPPDATA\PhonePad\phonepad.log" -Pattern "Traceback") { throw "Errors in the log" }
+          Stop-Process -Id $p.Id -Force
+          Get-Process pythonw -ErrorAction SilentlyContinue | Stop-Process -Force
+      - name: Run the tests with the installed parts
+        shell: cmd
+        run: |
+          set PY=%LOCALAPPDATA%\PhonePad\app\venv\Scripts\python.exe
+          "%PY%" -m pip install -q pytest numpy || exit /b 1
+          "%PY%" -m pytest -q tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhonePad
+          path: dist/PhonePad.zip
+
+  release:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: PhonePad
+      - name: Publish when app/VERSION is new
+        run: |
+          tag="v$(tr -d '[:space:]' < app/VERSION)"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag is already out"
+          else
+            gh release create "$tag" PhonePad.zip --target "$GITHUB_SHA" --title "PhonePad ${tag#v}" --generate-notes
+          fi
