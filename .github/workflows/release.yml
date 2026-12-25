@@ -120,11 +120,16 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: PhonePad-Setup
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-screens
+          path: screens
       - name: Publish when app/VERSION is new
         run: |
           tag="v$(tr -d '[:space:]' < app/VERSION)"
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "$tag is already out"
           else
-            gh release create "$tag" PhonePad-Setup.exe --target "$GITHUB_SHA" --title "PhonePad ${tag#v}" --generate-notes
+            mv screens/settings.png phonepad.png  # the README shows the newest one
+            gh release create "$tag" PhonePad-Setup.exe phonepad.png --target "$GITHUB_SHA" --title "PhonePad ${tag#v}" --generate-notes
           fi
