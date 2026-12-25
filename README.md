@@ -4,7 +4,7 @@ See and control your iPhone or Android phone from Windows, over Wi-Fi. No cable,
 
 <a href="https://github.com/NB6RULES/PhonePad/releases/latest/download/PhonePad-Setup.exe"><img src="docs/download.svg" width="280" height="60" alt="Download for Windows"></a>
 
-<img src="https://github.com/NB6RULES/PhonePad/releases/latest/download/phonepad.png" width="300" alt="PhonePad on Windows showing an Android phone's Settings, with the control strip and command bar below">
+<img src="https://github.com/NB6RULES/PhonePad/releases/latest/download/phonepad.png" width="300" alt="PhonePad on Windows showing an Android phone, with the control strip and command bar below">
 
 ## Install
 
