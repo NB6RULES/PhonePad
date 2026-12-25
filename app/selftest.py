@@ -78,12 +78,26 @@ def _discovery() -> None:
     asyncio.run(bonjour.browse_remotepairing(timeout=1))
 
 
+def _android() -> None:
+    import android
+
+    assert (android.TOOLS / "scrcpy-server").is_file(), "scrcpy-server is missing"
+
+    async def go() -> None:
+        assert "Android Debug Bridge" in await android.adb("version")
+        await android.start_adb()
+        assert "List of devices" in await android.adb("devices")
+        await android.stop_adb()
+
+    asyncio.run(go())
+
+
 def run(path: str) -> int:
     from engine import allow_ipv4_only
 
     allow_ipv4_only()
     lines, bad = [], 0
-    for check in (_video, _phone_parts, _pairing, _discovery):
+    for check in (_video, _phone_parts, _pairing, _discovery, _android):
         try:
             check()
             lines.append(f"ok {check.__name__}")

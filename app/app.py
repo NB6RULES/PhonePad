@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""PhonePad: an iPhone-shaped window that shows and controls your iPhone."""
+"""PhonePad: a phone-shaped window that shows and controls your iPhone or Android phone."""
 
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ ACCENT = "#ffb340"
 
 ICONS = {
     "home": '<path d="M4 11.5 12 4.5l8 7M6.5 10v9h11v-9"/>',
+    "back": '<path d="M14.500 6 8.500 12l6 6"/>',
     "apps": '<rect x="4" y="7" width="11" height="13" rx="2.5"/><path d="M9 4h8.5A2.5 2.5 0 0 1 20 6.500V16"/>',
     "rotate": '<path d="M19.500 12a7.500 7.500 0 1 1-2.300-5.400M19.500 3.500v4h-4"/>',
     "lock": '<rect x="5.500" y="11" width="13" height="9" rx="2.200"/><path d="M8.500 11V8a3.500 3.500 0 0 1 7 0v3"/>',
@@ -54,6 +55,18 @@ def icon(name: str, size: int = 22, colour: str = "#f2f2f4") -> QIcon:
     QSvgRenderer(QByteArray(svg.encode())).render(painter)
     painter.end()
     return QIcon(pixmap)
+
+
+def qr_picture(text: str) -> QImage:
+    """One pixel per module, with the quiet border scanners need."""
+    import segno
+
+    rows = [bytes(row) for row in segno.make(text, micro=False, error="m").matrix_iter(border=3)]
+    picture = QImage(len(rows), len(rows), QImage.Format_RGB32)
+    for y, row in enumerate(rows):
+        for x, dark in enumerate(row):
+            picture.setPixelColor(x, y, QColor("#101114" if dark else "#ffffff"))
+    return picture
 
 
 def app_icon() -> QIcon:
@@ -136,7 +149,7 @@ class Screen(QWidget):
         self.phone = window
         self.image: QImage | None = None
         self.rotation = 0
-        self.setAccessibleName("iPhone screen")
+        self.setAccessibleName("Phone screen")
         self.setFocusPolicy(Qt.StrongFocus)
         self._pressed = False
         self._wheel: QPointF | None = None
@@ -219,6 +232,7 @@ class Card(QWidget):
         super().__init__(window)
         self.phone = window
         self.title = self.body = self.code = ""
+        self.qr: QImage | None = None
         self.main = QPushButton(self)
         self.other = QPushButton(self)
         self.main.setFocusPolicy(Qt.NoFocus)
@@ -227,7 +241,7 @@ class Card(QWidget):
             f"QPushButton{{background:{ACCENT};color:#1b1200;border:0;border-radius:20px;font:600 14px 'Segoe UI';}}"
             "QPushButton:hover{background:#ffc266;}"
         )
-        self.other.setStyleSheet(
+        self.quiet_style = (
             "QPushButton{background:transparent;color:#c9c9d0;border:0;font:13px 'Segoe UI';}"
             "QPushButton:hover{color:#ffffff;}"
         )
@@ -235,8 +249,11 @@ class Card(QWidget):
         self.main.clicked.connect(lambda: self._actions[0] and self._actions[0]())
         self.other.clicked.connect(lambda: self._actions[1] and self._actions[1]())
 
-    def show_card(self, title: str, body: str, main=None, other=None, code: str = "") -> None:
-        self.title, self.body, self.code = title, body, code
+    def show_card(self, title: str, body: str, main=None, other=None, code: str = "", qr=None,
+                  equal: bool = False) -> None:
+        """``equal`` gives both buttons the same weight, for a plain choice of two."""
+        self.title, self.body, self.code, self.qr, self.equal = title, body, code, qr, equal
+        self.other.setStyleSheet(self.main.styleSheet() if equal else self.quiet_style)
         for index, (button, spec) in enumerate(((self.main, main), (self.other, other))):
             button.setVisible(spec is not None)
             self._actions[index] = spec[1] if spec else None
@@ -252,7 +269,7 @@ class Card(QWidget):
     def _place(self) -> None:
         w, h = self.width(), self.height()
         self.main.setGeometry(28, h - 128, w - 56, 40)
-        self.other.setGeometry(28, h - 80, w - 56, 32)
+        self.other.setGeometry(28, h - 80, w - 56, 40 if getattr(self, "equal", False) else 32)
 
     def resizeEvent(self, _event) -> None:
         self._place()
@@ -267,7 +284,7 @@ class Card(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.TextAntialiasing)
         x, w = 28, self.width() - 56
-        y = round(self.height() * 0.2)
+        y = round(self.height() * (0.09 if self.qr else 0.2))
         p.setPen(INK)
         p.setFont(self._font(20, QFont.DemiBold))
         box = p.boundingRect(x, y, w, 400, Qt.TextWordWrap, self.title)
@@ -279,6 +296,10 @@ class Card(QWidget):
             shown = f"{self.code[:3]} {self.code[3:]}"
             p.drawText(x, y, w, 60, Qt.AlignLeft | Qt.AlignVCenter, shown)
             y += 72
+        if self.qr:
+            side = self.qr.width() * max(3, min(w, round(self.height() * 0.32)) // self.qr.width())
+            p.drawImage(QRectF(x, y, side, side), self.qr)
+            y += side + 16
         p.setPen(DIM)
         p.setFont(self._font(14))
         p.drawText(x, y, w, self.height() - y - 140, Qt.TextWordWrap, self.body)
@@ -341,6 +362,7 @@ class Phone(QWidget):
         self.live = False
         self.turn = 0  # extra turn chosen with the rotate button
         self.reported = 0  # turn the phone asks for
+        self.wide = False  # the picture itself is sideways, as Android sends it
         self.aspect = DEFAULT_ASPECT
         self.long_side = int(settings.value("height", SIZES["Medium"]))
         self.screen_radius = 50
@@ -383,7 +405,8 @@ class Phone(QWidget):
         engine.state.connect(self.on_state)
         engine.code.connect(self.on_code)
         engine.picture.connect(self.on_picture)
-        engine.paired.connect(lambda udid: settings.setValue("udid", udid))
+        engine.paired.connect(
+            lambda who: settings.setValue("android" if engine.kind == "android" else "udid", who))
         self.fit()
         self.on_state("loading", "Starting")
 
@@ -403,8 +426,9 @@ class Phone(QWidget):
         row.setSpacing(0)
         self.tools = {}
         for name, tip, act in (
+            ("back", "Back", lambda: self.engine.button("back")),
             ("home", "Home", lambda: self.engine.button("home")),
-            ("apps", "App switcher", self.app_switcher),
+            ("apps", "App switcher", lambda: self.engine.button("apps")),
             ("lock", "Lock", lambda: self.engine.button("lock")),
             ("volume-down", "Volume down", lambda: self.engine.button("volume-down")),
             ("volume-up", "Volume up", lambda: self.engine.button("volume-up")),
@@ -456,7 +480,7 @@ class Phone(QWidget):
 
     def run_command(self) -> None:
         if not self.live:
-            self.tell("Connect the iPhone first")
+            self.tell("Connect a phone first")
             return
         try:
             steps = parse(self.command.text(), lambda ch: usages_for_key(0, ch, Qt.NoModifier))
@@ -484,7 +508,7 @@ class Phone(QWidget):
         """Size the window to the phone. The body keeps the iPhone's proportions."""
         available = (self.screen() or QApplication.primaryScreen()).availableGeometry()
         long = min(self.long_side, available.height() - self.STRIP - self.GAP - self.bar_height - 40)
-        sideways = bool(self.rotation % 180)
+        sideways = bool(self.rotation % 180) != self.wide
         if sideways:
             long = min(self.long_side, available.width() - 60)
         short = round(long * self.aspect)
@@ -499,6 +523,7 @@ class Phone(QWidget):
         for widget in (self.screen_view, self.card):
             widget.setGeometry(where.x(), where.y(), w, h)
         self.banner.setGeometry(where.x() + 12, where.y() + round(h * 0.075), w - 24, 42)
+        self.tools["back"].setVisible(self.engine.kind == "android")
         strip_width = min(width - 2 * self.SIDE, 400)
         self.strip.setGeometry((width - strip_width) // 2, height - self.bar_height - self.STRIP - 1, strip_width, self.STRIP)
         self.bar.setVisible(bool(self.bar_height))
@@ -567,13 +592,20 @@ class Phone(QWidget):
             "QMenu::item{padding:6px 26px 6px 22px;}QMenu::item:selected{background:#34363d;}"
             "QMenu::separator{height:1px;background:#3a3b42;margin:5px 8px;}"
         )
+        kinds = QActionGroup(menu)
+        for text, kind in (("iPhone", "iphone"), ("Android", "android")):
+            action = QAction(text, menu, checkable=True, checked=self.engine.kind == kind)
+            action.triggered.connect(lambda _=False, k=kind: self.use_kind(k))
+            kinds.addAction(action)
+            menu.addAction(action)
+        menu.addSeparator()
         group = QActionGroup(menu)
         for text, mode in (("Connect over Wi-Fi", "wifi"), ("Connect with a cable", "usb")):
             action = QAction(text, menu, checkable=True, checked=self.engine.mode == mode)
             action.triggered.connect(lambda _=False, m=mode: self.use_mode(m))
             group.addAction(action)
             menu.addAction(action)
-        menu.addAction("Pair an iPhone over Wi-Fi", self.engine.pair)
+        menu.addAction("Pair a phone over Wi-Fi", self.engine.pair)
         menu.addAction("Reconnect", self.engine.retry)
         menu.addSeparator()
         for text, size in SIZES.items():
@@ -616,6 +648,12 @@ class Phone(QWidget):
         install_after_exit(self.updater.setup)
         self.close()
 
+    def use_kind(self, kind: str) -> None:
+        self.settings.setValue("kind", kind)
+        self.turn = self.reported = 0
+        self.engine.set_kind(kind)
+        self.fit()
+
     def use_mode(self, mode: str) -> None:
         self.settings.setValue("mode", mode)
         self.engine.set_mode(mode)
@@ -634,10 +672,6 @@ class Phone(QWidget):
         self.turn = (self.turn + 90) % 360
         self.fit()
 
-    def app_switcher(self) -> None:
-        self.engine.button("home")
-        self.engine.button("home")
-
     # ----- news from the phone
 
     def on_picture(self) -> None:
@@ -649,24 +683,29 @@ class Phone(QWidget):
         whole = QImage(data, width, height, width * 4, QImage.Format_RGB32)
         self.screen_view.image = whole.copy(0, 0, used_w, used_h)
         aspect = min(used_w, used_h) / max(used_w, used_h)
-        if abs(aspect - self.aspect) > 0.01 or reported != self.reported:
-            self.aspect, self.reported = aspect, reported
+        wide = used_w > used_h
+        if abs(aspect - self.aspect) > 0.01 or reported != self.reported or wide != self.wide:
+            self.aspect, self.reported, self.wide = aspect, reported, wide
             self.fit()
         self.screen_view.update()
 
     def on_state(self, phase: str, text: str) -> None:
         was_live, self.live = self.live, phase == "live"
         for button in (*self.side.values(), *(self.tools[n] for n in (
-            "home", "apps", "lock", "volume-down", "volume-up", "mute"))):
+            "back", "home", "apps", "lock", "volume-down", "volume-up", "mute"))):
             button.setEnabled(self.live)
         if self.live:
             self.card.hide()
             if not was_live:
                 self.screen_view.setFocus()
+        elif phase == "choose":
+            self.card.show_card(
+                "Which phone do you have?", "You can switch later from the menu.",
+                ("iPhone", lambda: self.use_kind("iphone")), ("Android", lambda: self.use_kind("android")), equal=True)
         elif phase == "unpaired":
             self.card.show_card(
-                "Connect your iPhone over Wi-Fi",
-                "You pair once, with no cable. Your iPhone and PC need to be on the same Wi-Fi.",
+                f"Connect your {self.phone_name} over Wi-Fi",
+                "You pair once, with no cable. Your phone and PC need to be on the same Wi-Fi.",
                 ("Pair over Wi-Fi", self.engine.pair),
                 ("Use a cable instead", lambda: self.use_mode("usb")),
             )
@@ -680,11 +719,25 @@ class Phone(QWidget):
                 else ("Use Wi-Fi instead", lambda: self.use_mode("wifi")),
             )
         else:
-            self.card.show_card(text or "Connecting", "Keep your iPhone unlocked.")
+            self.card.show_card(text or "Connecting", "Keep your phone unlocked.")
         self.screen_view.update()
 
+    @property
+    def phone_name(self) -> str:
+        return "Android phone" if self.engine.kind == "android" else "iPhone"
+
     def _pairing_card(self, code: str) -> None:
-        if code:
+        cancel = ("Cancel", self.engine.retry)
+        if self.engine.kind == "android":
+            if code:
+                self.card.show_card(
+                    "Scan this with your phone",
+                    "Settings > System > Developer options > Wireless debugging > Pair device with QR code.\n\n"
+                    "No Developer options? In About phone, tap Build number seven times.",
+                    other=cancel, qr=qr_picture(code))
+            else:
+                self.card.show_card("Getting ready to pair", "", other=cancel)
+        elif code:
             self.card.show_card("Type this code on your iPhone", "It works once.", code=code,
                                 other=("Cancel", self.engine.retry))
         else:
@@ -733,7 +786,9 @@ def main() -> int:
 
         engine = DemoEngine()
     else:
-        engine = Engine(settings.value("mode", "wifi"), settings.value("udid", ""))
+        udid = settings.value("udid", "")
+        kind = settings.value("kind", "iphone" if udid else "")
+        engine = Engine(settings.value("mode", "wifi"), udid, kind, settings.value("android", ""))
     window = Phone(engine, settings)
     position = settings.value("position")
     if isinstance(position, QPoint) and any(

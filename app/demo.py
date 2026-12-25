@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A pretend iPhone, for trying the window without a phone: app.py --demo"""
+"""A pretend phone, for trying the window without a phone: app.py --demo"""
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QPainter
@@ -9,7 +9,7 @@ from engine import Engine, unrotate
 
 class DemoEngine(Engine):
     def __init__(self, live: bool = True) -> None:
-        super().__init__("wifi")
+        super().__init__("wifi", kind="iphone")
         self.log: list[tuple] = []
         self.marks: list[tuple[float, float]] = []
         self._begin = live

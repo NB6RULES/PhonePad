@@ -17,7 +17,9 @@ import uuid
 
 from PySide6.QtCore import QObject, Signal
 
+import android
 from commands import CommandError, find_app
+from picture import to_bgra
 
 log = logging.getLogger("phonepad")
 
@@ -59,6 +61,8 @@ def explain(error: BaseException) -> str:
     """A sentence the user can act on."""
     name = type(error).__name__
     text = str(error).strip()
+    if type(error) is RuntimeError and text:
+        return text  # ours, already written for the user
     low = f"{name} {text}".lower()
     if "developermode" in low or "developer mode" in low:
         return "Turn on Developer Mode: Settings > Privacy & Security > Developer Mode."
@@ -70,8 +74,8 @@ def explain(error: BaseException) -> str:
         return "iPhone not found. Unlock it and check it's on the same Wi-Fi as this PC."
     if "camera" in low or "microphone" in low or "media" in low and "use" in low:
         return "The iPhone is using its camera or microphone. Close that app. Trying again."
-    if isinstance(error, (asyncio.TimeoutError, TimeoutError, OSError)):
-        return "Lost touch with the iPhone. Trying again."
+    if isinstance(error, (asyncio.TimeoutError, TimeoutError, OSError, EOFError)):
+        return "Lost touch with the phone. Trying again."
     return text or name
 
 
@@ -116,17 +120,7 @@ def _build_stream_class():
         target_height = 0
 
         def _emit_frame(self, frame) -> None:
-            scale = min(1.0, self.target_height / self.height) if self.target_height else 1.0
-            width = max(16, round(self.width * scale / 8) * 8)
-            height = max(16, round(self.height * scale / 2) * 2)
-            shown = frame.reformat(width=width, height=height, format="bgra", interpolation="AREA")
-            plane = shown.planes[0]
-            data = bytes(plane)
-            row = width * 4
-            if plane.line_size != row:
-                data = b"".join(
-                    data[i * plane.line_size : i * plane.line_size + row] for i in range(height)
-                )
+            data, width, height = to_bgra(frame, self.width, self.height, self.target_height)
             with contextlib.suppress(Exception):
                 self._on_frame((data, width, height))
 
@@ -181,10 +175,24 @@ def _build_stream_class():
             await asyncio.sleep(0.008)
 
         async def button(self, name: str) -> None:
+            if name == "apps":
+                await self.button("home")
+                name = "home"
             page, code, hold = BUTTONS[name]
             await self._send_hid_button(page, code, down=True)
             await asyncio.sleep(hold)
             await self._send_hid_button(page, code, down=False)
+
+        async def open_app(self, name: str) -> None:
+            from pymobiledevice3.remote.core_device.app_service import AppServiceService
+
+            async with AppServiceService(self._rsd) as service:
+                apps = await asyncio.wait_for(service.list_apps(include_app_clips=False), 20)
+                await asyncio.wait_for(service.launch_application(find_app(apps, name), kill_existing=False), 20)
+            await asyncio.sleep(1.2)
+
+        async def reset(self) -> None:
+            await self._stop_hid()
 
     return PhoneStream
 
@@ -218,20 +226,23 @@ class InputQueue:
 class Engine(QObject):
     # phase: loading, unpaired, pairing, connecting, live, error
     state = Signal(str, str)
-    code = Signal(str)
+    code = Signal(str)  # digits to type on the iPhone, or the text of a QR code for Android
     picture = Signal()
     paired = Signal(str)
     told = Signal(str)  # how a command line went
 
-    def __init__(self, mode: str = "wifi", udid: str = "") -> None:
+    def __init__(self, mode: str = "wifi", udid: str = "", kind: str = "", guid: str = "") -> None:
         super().__init__()
         self.mode = mode
-        self.udid = udid
+        self.kind = kind  # iphone, android, or empty until the user chooses
+        self.udid = udid  # the paired iPhone
+        self.guid = guid  # the paired Android phone
         self.latest = None  # (bytes, width, height, crop, rotation)
         self._picture_pending = False
         self._height = 1200
         self._stream = None
         self._want_pair = False
+        self._used_adb = False
         self._quit = False
         self._loop: asyncio.AbstractEventLoop | None = None
         self._wake: asyncio.Event | None = None
@@ -250,6 +261,11 @@ class Engine(QObject):
 
     def set_mode(self, mode: str) -> None:
         self.mode = mode
+        self._want_pair = False
+        self._poke()
+
+    def set_kind(self, kind: str) -> None:
+        self.kind = kind
         self._want_pair = False
         self._poke()
 
@@ -308,16 +324,29 @@ class Engine(QObject):
         self._input = InputQueue()
         self.state.emit("loading", "Starting")
         allow_ipv4_only()
+        try:
+            await self._loop_until_quit()
+        finally:
+            if self._used_adb:
+                await android.stop_adb()
+
+    async def _loop_until_quit(self) -> None:
         while not self._quit:
             self._wake.clear()
+            is_android = self.kind == "android"
+            self._used_adb = self._used_adb or is_android
+            if not self.kind:
+                self.state.emit("choose", "")
+                await self._wake.wait()
+                continue
             if self._want_pair:
-                work = self._pair()
-            elif self.mode == "wifi" and not self._paired():
+                work = self._pair_android() if is_android else self._pair()
+            elif self.mode == "wifi" and not (self.guid if is_android else self._paired()):
                 self.state.emit("unpaired", "")
                 await self._wake.wait()
                 continue
             else:
-                work = self._session()
+                work = self._android_session() if is_android else self._session()
             await self._until_poked(work)
 
     async def _until_poked(self, work) -> None:
@@ -361,6 +390,29 @@ class Engine(QObject):
         self.paired.emit(self.udid)
         log.info("paired")
 
+    async def _pair_android(self) -> None:
+        self.state.emit("pairing", platform.node())
+        self.guid = await android.pair(self.code.emit)
+        self._want_pair = False
+        self.paired.emit(self.guid)
+
+    async def _android_session(self) -> None:
+        over_wifi = self.mode == "wifi"
+        self.state.emit("connecting", "Looking for your phone " + ("over Wi-Fi" if over_wifi else "on the cable"))
+        serial = await (android.connect(self.guid) if over_wifi else android.cabled())
+        self.state.emit("connecting", "Starting the picture")
+        first, on_picture = self._picture_sink()
+        async with android.AndroidStream(serial, on_picture, lambda: self._height) as stream:
+            await self._run_stream(stream, self._first_picture(first))
+
+    @staticmethod
+    async def _first_picture(first: asyncio.Event) -> None:
+        try:
+            await asyncio.wait_for(first.wait(), FIRST_PICTURE_SECONDS)
+        except asyncio.TimeoutError:
+            raise RuntimeError("No picture yet. Unlock your phone. Trying again.") from None
+        await asyncio.Event().wait()
+
     def _tunnel(self):
         from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
 
@@ -387,6 +439,11 @@ class Engine(QObject):
 
     async def _show(self, rsd) -> None:
         self.state.emit("connecting", "Starting the picture")
+        first, on_picture = self._picture_sink()
+        stream = _build_stream_class()(rsd, on_picture, lambda: self._height)
+        await self._run_stream(stream, self._watch(rsd, first))
+
+    def _picture_sink(self):
         first = asyncio.Event()
 
         def on_picture(data, width, height, crop, rotation) -> None:
@@ -398,9 +455,12 @@ class Engine(QObject):
                 self._picture_pending = True
                 self.picture.emit()
 
-        stream = _build_stream_class()(rsd, on_picture, lambda: self._height)
+        return first, on_picture
+
+    async def _run_stream(self, stream, watching) -> None:
+        """Show and control one phone until it goes away."""
         serve = asyncio.create_task(stream.serve())
-        watch = asyncio.create_task(self._watch(rsd, first))
+        watch = asyncio.create_task(watching)
         feed = asyncio.create_task(self._feed(stream))
         self._input.clear()
         self._stream = stream
@@ -457,7 +517,7 @@ class Engine(QObject):
                 except Exception:
                     log.warning("%s was not delivered", kind, exc_info=True)
                     if attempt == 0:
-                        await stream._stop_hid()
+                        await stream.reset()
 
     async def _run_steps(self, stream, steps: list[tuple], rotation: int) -> None:
         self.told.emit("Running")
@@ -471,7 +531,7 @@ class Engine(QObject):
                     await stream.button(args[0])
                     await asyncio.sleep(0.1)
                 elif kind == "open":
-                    await self._open_app(stream._rsd, args[0])
+                    await stream.open_app(args[0])
                 else:
                     await self._drag(stream, rotation, *args)
             except CommandError as error:
@@ -479,7 +539,7 @@ class Engine(QObject):
                 return
             except Exception as error:
                 log.warning("step %d (%s) failed", number, kind, exc_info=True)
-                await stream._stop_hid()
+                await stream.reset()
                 self.told.emit(f"Stopped at step {number}: {explain(error)}")
                 return
         self.told.emit("Done")
@@ -501,12 +561,3 @@ class Engine(QObject):
         finally:
             await stream.touch(False, *at(1))
         await asyncio.sleep(0.15)
-
-    async def _open_app(self, rsd, name: str) -> None:
-        from pymobiledevice3.remote.core_device.app_service import AppServiceService
-
-        async with AppServiceService(rsd) as service:
-            apps = await asyncio.wait_for(service.list_apps(include_app_clips=False), 20)
-            bundle = find_app(apps, name)
-            await asyncio.wait_for(service.launch_application(bundle, kill_existing=False), 20)
-        await asyncio.sleep(1.2)

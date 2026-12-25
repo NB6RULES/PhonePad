@@ -107,7 +107,7 @@ def test_steps_reach_phone_and_always_lift():
             if len(sent)==3: raise OSError("gone")
         async def key(self,u): sent.append(u)
         async def button(self,n): sent.append(n)
-        async def _stop_hid(self): sent.append("reset")
+        async def reset(self): sent.append("reset")
     e=engine.Engine(); told=[]; e.told.connect(told.append)
     asyncio.run(e._run_steps(S(),P("drag 0 0 100 100; home"),0))
     assert sent[3][0] is False and sent[-1]=="reset" and "home" not in sent and told[-1].startswith("Stopped at step 1")

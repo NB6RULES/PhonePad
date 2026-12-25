@@ -10,9 +10,10 @@ APP = ROOT / "app"
 version = (APP / "VERSION").read_text().strip()
 
 datas = [(str(APP / "VERSION"), "."), (str(ROOT / "LICENSE"), "licenses")]
+datas.append((str(APP / "android"), "android"))  # from tools/get_android.py
 if (ROOT / "build/notices").is_dir():
     datas.append((str(ROOT / "build/notices"), "licenses/third-party"))
-binaries, hidden = [], ["demo", "selftest", "psutil", "av", "av.codec", "av.error"]
+binaries, hidden = [], ["demo", "selftest", "segno", "psutil", "av", "av.codec", "av.error"]
 # These load parts of themselves by name or carry data files, so take them whole.
 for package in ("pymobiledevice3", "pytun_pmd3", "pmd_pytcp", "pmd_net_addr", "qh3", "pyimg4", "ipsw_parser",
                 "developer_disk_image", "opack2", "bpylist2", "srptools", "ifaddr"):

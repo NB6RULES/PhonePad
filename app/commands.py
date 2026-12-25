@@ -20,7 +20,7 @@ SWIPES = {
 SIMPLE = {
     "home": [("button", "home")], "lock": [("button", "lock")], "mute": [("button", "mute")],
     "vol+": [("button", "volume-up")], "vol-": [("button", "volume-down")],
-    "apps": [("button", "home"), ("button", "home")], "enter": [("keys", [0x28])],
+    "apps": [("button", "apps")], "enter": [("keys", [0x28])],
 }
 MAX_WAIT = 30.0
 
